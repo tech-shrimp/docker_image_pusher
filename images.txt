@@ -1,3 +1,4 @@
+ghcr.io/fjiayang/gitea-runner:node22-docker
 ghcr.io/fjiayang/wealthfolio
 ghcr.io/toeverything/affine:stable
 --alias=vaultwarden vaultwarden/server
