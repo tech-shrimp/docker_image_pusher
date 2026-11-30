@@ -65,7 +65,6 @@ ONLY_FILTER=""
 RETRY_TIMES="${SYNC_RETRIES:-2}"
 TIMEOUT_SECONDS="${SYNC_TIMEOUT:-1800}"
 DRY_RUN=0
-
 # 运行期探测出来的能力
 HAVE_SKOPEO=0
 HAVE_CRANE=0
@@ -74,8 +73,10 @@ DOCKER_PUSH_SUPPORTS_PLATFORM=0
 RUNNER_PLATFORM=""
 MULTI_TRANSPORTS=()
 REMOVE_SIGNATURES=0
-TRANSFER_TOOL="docker"      # single 模式的传输方式：docker | skopeo
-TRANSFER_FORMAT="oci"       # skopeo 路径的产物格式：oci | v2s2
+# single 模式的传输方式：docker | skopeo
+# skopeo 路径的产物格式：oci | v2s2（v2s2 = Docker schema2，ACR 控制台统计只认这个）
+TRANSFER_TOOL="${SYNC_TRANSFER:-docker}"
+TRANSFER_FORMAT="${SYNC_FORMAT:-oci}"
 
 # ---------------------------------------------------------------------------
 # 输出函数
@@ -603,6 +604,18 @@ transfer_multi() {
     return 1
 }
 
+# 执行 docker push 并过滤掉 "Waiting"/"Preparing" 这类高频中间态。
+# containerd 镜像存储下每个 blob 会反复打印 Waiting，几十层能刷出几百行噪声，
+# 只保留 Pushed / Layer already exists / digest / 错误行，日志才有可读性。
+push_with_filter() {
+    local rc=0
+    set +e
+    timeout "${TIMEOUT_SECONDS}" "$@" 2>&1 | grep --line-buffered -vE ': (Waiting|Preparing|Extracting|Already exists)$'
+    rc="${PIPESTATUS[0]}"
+    set -e
+    return "${rc}"
+}
+
 # 单架构转存：docker pull + tag + push
 transfer_single() {
     local src="$1" dst="$2" platform="$3"
@@ -639,7 +652,33 @@ transfer_single() {
 
     retry "${RETRY_TIMES}" timeout "${TIMEOUT_SECONDS}" "${pull_cmd[@]}" "${src}" || return 1
     docker tag "${src}" "${dst}" || return 1
-    retry "${RETRY_TIMES}" timeout "${TIMEOUT_SECONDS}" "${push_cmd[@]}" "${dst}" || return 1
+    retry "${RETRY_TIMES}" push_with_filter "${push_cmd[@]}" "${dst}" || return 1
+    return 0
+}
+
+# 推送后自检：确认目标仓库里的清单类型与层是否齐全。
+# ACR 控制台的"镜像大小 / 镜像ID"是异步统计的，遇到它认不出的媒体类型就会一直显示为空，
+# 这里直接读回清单，把真实情况打印出来，避免只能靠控制台猜。
+verify_pushed_manifest() {
+    local target="$1"
+    local out
+    if ! out="$(docker manifest inspect "${target}" 2>&1)"; then
+        warn "无法读取目标清单 ${target}：$(head -n1 <<<"${out}")"
+        return 1
+    fi
+    local media layers
+    media="$(sed -n 's/.*"mediaType"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"${out}" | head -n1)"
+    layers="$(grep -o '"digest"' <<<"${out}" | wc -l | tr -d ' ')"
+    log "目标清单自检：${target} mediaType=${media:-未知} 条目数=${layers}"
+    case "${media}" in
+        application/vnd.docker.distribution.manifest.v2+json)
+            log "  -> Docker schema2 清单，ACR 控制台可正常显示大小与镜像ID" ;;
+        application/vnd.oci.image.manifest.v1+json)
+            warn "  -> OCI 清单：ACR 个人版的镜像统计不认这个媒体类型，控制台的镜像大小/镜像ID 会显示为空"
+            warn "     需要控制台正常显示时，改用 --transfer skopeo --format v2s2 重新转存" ;;
+        application/vnd.docker.distribution.manifest.list.v2+json|application/vnd.oci.image.index.v1+json)
+            log "  -> 多架构清单（index）" ;;
+    esac
     return 0
 }
 
@@ -702,12 +741,13 @@ sync_all() {
         log "----------------------------------------------------------------"
         log "处理镜像 ${src} -> ${dst}"
 
-        # 推送前先探测目标仓库，提前发现"仓库不存在 / 无权限"这类问题
+        # 推送前先探测目标仓库。首次推送某个新仓库时它必然"不存在"，
+        # 只要 ACR 开启了「自动创建仓库」就会在推送时自动建好，所以这里只是中性提示。
         local repo_ref="${dst%:*}"
         if [[ "${DRY_RUN}" -eq 0 ]]; then
             case "$(probe_target_repo "${repo_ref}")" in
                 ok)        log "目标仓库 ${repo_ref} 可访问" ;;
-                not_found) warn "目标仓库 ${repo_ref} 在目标仓库侧不存在，若未开启「自动创建仓库」需要先手动创建" ;;
+                not_found) log "目标仓库 ${repo_ref} 尚不存在，将在推送时创建（若命名空间未开启「自动创建仓库」则需先手动创建）" ;;
                 denied)    warn "目标仓库 ${repo_ref} 拒绝访问，请检查账号权限与访问凭证" ;;
                 *)         log "目标仓库 ${repo_ref} 状态未知，继续尝试推送" ;;
             esac
@@ -760,6 +800,10 @@ sync_all() {
 
         ended="$(date +%s)"
         cost="$(( ended - started ))s"
+
+        if [[ "${ok}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
+            verify_pushed_manifest "${dst}" || true
+        fi
 
         cleanup_local_images "${src}" "${dst}"
         docker image prune -f >/dev/null 2>&1 || true

@@ -20,9 +20,15 @@ env:
   ALIYUN_REGISTRY_USER: "${{ secrets.ALIYUN_REGISTRY_USER }}"
   ALIYUN_REGISTRY_PASSWORD: "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}"
   # 转存方式：single = 只转存当前 runner 架构（linux/amd64）；
-  #          multi  = 用 skopeo 直传，保留源镜像的全部架构；
+  #          multi  = 用 skopeo/crane/buildx 直传，保留源镜像的全部架构；
   #          auto   = 先多架构，失败自动回退单架构
   SYNC_MODE: "single"
+  # single 模式的传输方式：skopeo = 仓库到仓库直传（镜像不落盘，流量减半）；docker = pull+push
+  SYNC_TRANSFER: "skopeo"
+  # skopeo 路径的产物格式：v2s2 = 转成 Docker schema2。
+  # Docker Hub 现已把官方镜像迁到 OCI 媒体类型，而阿里云 ACR 个人版的镜像统计不认 OCI，
+  # 控制台的"镜像大小/镜像ID"会一直显示为空；转成 schema2 后即可正常显示。
+  SYNC_FORMAT: "v2s2"
   # 单个镜像的重试次数与处理超时（秒）
   SYNC_RETRIES: "2"
   SYNC_TIMEOUT: "1800"

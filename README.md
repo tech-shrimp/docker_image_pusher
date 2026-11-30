@@ -146,6 +146,22 @@ bash scripts/sync-images.sh images.txt --only mysql
 脚本为此做了两件事：推送前先探测目标仓库状态（不存在 / 无权限会提前告警），
 失败时在日志里打印一份 ACR 排查清单；启动时还会检查仓库地址是否可达。
 
+**控制台里镜像大小显示为 `-`、镜像ID 为空？**
+Docker Hub 已经把官方镜像迁移到 **OCI 媒体类型**（`application/vnd.oci.image.manifest.v1+json`），
+而阿里云 ACR 个人版的镜像统计只认 **Docker schema2**，遇到 OCI 清单就统计不出来，
+控制台会一直显示为空——**镜像本身是完整的，可以正常 pull**。
+
+本项目默认用 `SYNC_TRANSFER=skopeo` + `SYNC_FORMAT=v2s2` 转存：把 OCI 产物转成 Docker schema2
+再推给 ACR，控制台的大小与镜像ID 即可正常显示。
+（层的字节内容不变，config 与层的 digest 也不变，所以 ACR 里已有的 blob 会直接复用，推送很快。）
+
+转存后脚本会读回目标清单做自检，日志里会明确写出来：
+```
+目标清单自检：registry.cn-.../redis:8.10 mediaType=application/vnd.docker.distribution.manifest.v2+json 条目数=8
+  -> Docker schema2 清单，ACR 控制台可正常显示大小与镜像ID
+```
+如果看到的是 OCI 媒体类型，就说明这次推的是 OCI 产物，控制台显示为空属预期。
+
 **怎么确认多架构链路在 ACR 上可用？**
 拿一个镜像先单独试，脚本外的等价命令如下（不落本地，保留 index 与 attestation）：
 
