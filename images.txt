@@ -1,5 +1,5 @@
-mysql:8.4.13
-redis:8.10.3
+mysql:8.4
+redis:8.10
 python:3.14.8-alpine3.24
 docker/dockerfile:1
 golang:1.26.10-alpine
