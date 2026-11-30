@@ -4,19 +4,42 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    paths:
+      - 'images.txt'
+      - 'scripts/**'
+      - '.github/workflows/docker.yaml'
 
+# 同一时间只允许一个转存任务，避免多个任务同时推送互相覆盖
+concurrency:
+  group: docker-image-pusher
+  cancel-in-progress: false
 
 env:
   ALIYUN_REGISTRY: "${{ secrets.ALIYUN_REGISTRY }}"
   ALIYUN_NAME_SPACE: "${{ secrets.ALIYUN_NAME_SPACE }}"
   ALIYUN_REGISTRY_USER: "${{ secrets.ALIYUN_REGISTRY_USER }}"
   ALIYUN_REGISTRY_PASSWORD: "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}"
+  # 转存方式：single = 只转存当前 runner 架构（linux/amd64）；
+  #          multi  = 用 skopeo/crane/buildx 直传，保留源镜像的全部架构；
+  #          auto   = 先多架构，失败自动回退单架构
+  SYNC_MODE: "single"
+  # single 模式的传输方式：skopeo = 仓库到仓库直传（镜像不落盘，流量减半）；docker = pull+push
+  SYNC_TRANSFER: "skopeo"
+  # skopeo 路径的产物格式：v2s2 = 转成 Docker schema2。
+  # Docker Hub 现已把官方镜像迁到 OCI 媒体类型，而阿里云 ACR 个人版的镜像统计不认 OCI，
+  # 控制台的"镜像大小/镜像ID"会一直显示为空；转成 schema2 后即可正常显示。
+  SYNC_FORMAT: "v2s2"
+  # 单个镜像的重试次数与处理超时（秒）
+  SYNC_RETRIES: "2"
+  SYNC_TIMEOUT: "1800"
 
 jobs:
 
   build:
-    name: Pull
+    name: Pull and push images
     runs-on: ubuntu-latest
+    # 全部镜像转存的最长运行时间，防止异常情况下任务一直挂着
+    timeout-minutes: 180
     steps:
     - name: Before freeing up disk space
       run: |
@@ -55,103 +78,27 @@ jobs:
     - name: Docker Setup Buildx
       uses: docker/setup-buildx-action@v3
 
-    - name: Build and push image Aliyun
+    - name: Check tooling
       run: |
-        docker login -u $ALIYUN_REGISTRY_USER -p $ALIYUN_REGISTRY_PASSWORD $ALIYUN_REGISTRY
-        # 数据预处理,判断镜像是否重名
-        declare -A duplicate_images
-        declare -A temp_map
-        while IFS= read -r line || [ -n "$line" ]; do
-            # 忽略空行与注释
-            [[ -z "$line" ]] && continue
-            if echo "$line" | grep -q '^\s*#'; then
-                continue
-            fi
-            
-            # 获取镜像的完整名称，例如kasmweb/nginx:1.25.3（命名空间/镜像名:版本号）
-            image=$(echo "$line" | awk '{print $NF}')
-            # 将@sha256:等字符删除
-            image="${image%%@*}"
-            echo "image $image"
-            # 获取镜像名:版本号  例如nginx:1.25.3
-            image_name_tag=$(echo "$image" | awk -F'/' '{print $NF}')
-            echo "image_name_tag $image_name_tag"
-            # 获取命名空间 例如kasmweb,  这里有种特殊情况 docker.io/nginx，把docker.io当成命名空间，也OK
-            name_space=$(echo "$image" | awk -F'/' '{if (NF==3) print $2; else if (NF==2) print $1; else print ""}')
-            echo "name_space: $name_space"
-            # 这里不要是空值影响判断
-            name_space="${name_space}_"
-            # 获取镜像名例如nginx
-            image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
-            echo "image_name: $image_name"
-            
-            # 如果镜像存在于数组中，则添加temp_map
-            if [[ -n "${temp_map[$image_name]}" ]]; then
-                 # 如果temp_map已经存在镜像名，判断是不是同一命名空间
-                 if [[ "${temp_map[$image_name]}" != $name_space  ]]; then
-                    echo "duplicate image name: $image_name"
-                    duplicate_images[$image_name]="true"
-                 fi
-            else
-                # 存镜像的命名空间
-                temp_map[$image_name]=$name_space
-            fi       
-        done < images.txt
-        
-        
-        while IFS= read -r line || [ -n "$line" ]; do
-            # 忽略空行与注释
-            [[ -z "$line" ]] && continue
-            if echo "$line" | grep -q '^\s*#'; then
-                continue
-            fi
-        
-            echo "docker pull $line"
-            docker pull $line
-            platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
-            echo "platform is $platform"
-            # 如果存在架构信息 将架构信息拼到镜像名称前面
-            if [ -z "$platform" ]; then
-                platform_prefix=""
-            else
-                platform_prefix="${platform//\//_}_"
-            fi
-            echo "platform_prefix is $platform_prefix"
-            # 获取镜像的完整名称，例如kasmweb/nginx:1.25.3（命名空间/镜像名:版本号）
-            image=$(echo "$line" | awk '{print $NF}')
+        echo "=============================================================================="
+        docker version
+        echo "=============================================================================="
+        # skopeo 只在多架构直传（SYNC_MODE=multi）时需要，缺失时脚本会自动退化为单架构
+        if command -v skopeo >/dev/null 2>&1; then
+          skopeo --version
+        else
+          echo "未安装 skopeo，当前模式 ${SYNC_MODE} 不受影响"
+        fi
+        echo "=============================================================================="
 
-            # 获取 镜像名:版本号  例如nginx:1.25.3
-            image_name_tag=$(echo "$image" | awk -F'/' '{print $NF}')
-            # 获取命名空间 例如kasmweb  这里有种特殊情况 docker.io/nginx，把docker.io当成命名空间，也OK
-            name_space=$(echo "$image" | awk -F'/' '{if (NF==3) print $2; else if (NF==2) print $1; else print ""}')
-            # 获取镜像名例  例如nginx
-            image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
-        
-            name_space_prefix=""
-            # 如果镜像名重名
-            if [[ -n "${duplicate_images[$image_name]}" ]]; then
-               #如果命名空间非空，将命名空间加到前缀
-               if [[ -n "${name_space}" ]]; then
-                  name_space_prefix="${name_space}_"
-               fi
-            fi
-            
-            # 将@sha256:等字符删除
-            image_name_tag="${image_name_tag%%@*}"
-            new_image="$ALIYUN_REGISTRY/$ALIYUN_NAME_SPACE/$platform_prefix$name_space_prefix$image_name_tag"
-            echo "docker tag $image $new_image"
-            docker tag $image $new_image
-            echo "docker push $new_image"
-            docker push $new_image
-            echo "开始清理磁盘空间"
-            echo "=============================================================================="
-            df -hT
-            echo "=============================================================================="
-            docker rmi $image
-            docker rmi $new_image
-            echo "磁盘空间清理完毕"
-            echo "=============================================================================="
-            df -hT
-            echo "=============================================================================="     
-            
-        done < images.txt
+    - name: Sync images to Aliyun
+      run: bash scripts/sync-images.sh images.txt
+
+    - name: Disk usage report
+      if: always()
+      run: |
+        echo "=============================================================================="
+        df -hT
+        echo "=============================================================================="
+        docker images 2>/dev/null || true
+        echo "=============================================================================="

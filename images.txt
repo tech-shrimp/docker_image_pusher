@@ -1,6 +1,9 @@
-nginx
-#支持私库
-k8s.gcr.io/kube-state-metrics/kube-state-metrics:v2.0.0
-xhofe/alist:latest
-#支持指定架构
---platform=linux/arm64 xiaoyaliu/alist
+mysql:8.4
+redis:8.10
+python:3.14.8-alpine3.24
+docker/dockerfile:1
+golang:1.26.10-alpine
+alpine:3.20
+sungyism/tengine:latest
+bellsoft/liberica-openjdk-rocky:21.0.13-cds
+pgsty/minio:RELEASE.2026-06-18T00-00-00Z
