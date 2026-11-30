@@ -1,0 +1,7 @@
+# shell 脚本必须保持 LF，否则在 Linux runner 上执行会报 $'\r': command not found
+*.sh text eol=lf
+
+# 工作流与清单文件统一使用 LF
+*.yaml text eol=lf
+*.yml text eol=lf
+*.txt text eol=lf
