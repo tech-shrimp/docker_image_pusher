@@ -1,1 +1,6 @@
-vllm/vllm-openai:qwen4
+- name: Prune Docker & Containerd
+  run: |
+    # 删除所有停止的容器、未使用的网络、悬空镜像和构建缓存
+    docker system prune -af --volumes
+    # 如果containerd空间依然紧张，可以尝试删除其内容存储（谨慎，会清除所有镜像层）
+    # sudo rm -rf /var/lib/containerd/io.containerd.content.v1.content/*
