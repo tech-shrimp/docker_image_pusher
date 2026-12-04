@@ -8,3 +8,4 @@ xhofe/alist:latest
 redis:8.10
 redis:8.10-alpine
 gcr.io/etcd-development/etcd:v3.5.35
+docker/buildx-bin:latest
