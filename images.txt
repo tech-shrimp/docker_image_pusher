@@ -1,1 +1,1 @@
-milvusdb/milvus:v2.6.22
+vllm/vllm-openai:qwen4
