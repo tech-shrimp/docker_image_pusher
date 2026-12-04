@@ -1,1 +1,1 @@
-vllm/vllm-openai:qwen4
+vllm-openai:qwen4
