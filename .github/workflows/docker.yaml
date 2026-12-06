@@ -5,7 +5,6 @@ on:
   push:
     branches: [ main ]
 
-
 env:
   ALIYUN_REGISTRY: "${{ secrets.ALIYUN_REGISTRY }}"
   ALIYUN_NAME_SPACE: "${{ secrets.ALIYUN_NAME_SPACE }}"
@@ -13,7 +12,6 @@ env:
   ALIYUN_REGISTRY_PASSWORD: "${{ secrets.ALIYUN_REGISTRY_PASSWORD }}"
 
 jobs:
-
   build:
     name: Pull
     runs-on: ubuntu-latest
@@ -29,18 +27,21 @@ jobs:
     - name: Maximize build space
       uses: easimon/maximize-build-space@master
       with:
-
         root-reserve-mb: 2048
         swap-size-mb: 128
         remove-dotnet: 'true'
         remove-haskell: 'true'
-        # 如果空间还是不够用，可以把以下开启，清理出更多空间
-        # remove-android: 'true'
-        # remove-codeql: 'true'
-        build-mount-path: '/var/lib/docker/'
+        # 👇 建议开启这两项，释放更多空间
+        remove-android: 'true'
+        remove-codeql: 'true'
+        # 👇 关键修改：把空间挂载给 containerd
+        build-mount-path: '/var/lib/containerd/'
 
-    - name: Restart docker
-      run: sudo service docker restart
+    - name: Restart docker and containerd
+      run: |
+        sudo systemctl restart docker
+        # 重启 containerd 确保重新识别挂载点
+        sudo systemctl restart containerd || true
 
     - name: Free up disk space complete
       run: |
@@ -51,6 +52,10 @@ jobs:
 
     - name: Checkout Code
       uses: actions/checkout@v4
+
+    # 👇 新增一步：清理掉原盘可能残留的无用数据
+    - name: Prune Docker System
+      run: docker system prune -af --volumes
 
     - name: Docker Setup Buildx
       uses: docker/setup-buildx-action@v3
